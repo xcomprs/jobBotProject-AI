@@ -1,0 +1,8 @@
+{
+  "target_roles": ["Senior Integration Developer", "MuleSoft Developer", "Integration Solution Architect"],
+  "keywords": ["MuleSoft", "Java", "API integration", "event-driven architecture"],
+  "excluded_titles": [],
+  "excluded_keywords": [],
+  "location_preferences": ["Remote", "Vancouver", "British Columbia", "Calgary", "Edmonton", "Waterloo", "Kitchener"],
+  "work_arrangement_preferences": ["Remote", "Hybrid", "Onsite"]
+}

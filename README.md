@@ -81,29 +81,48 @@ flowchart TD
 
 ## Matching and ranking model
 
-The source defines these base weights:
+The source defines these base weights (the active dimensions are normalized to 100 when a job does not provide enough information for a dimension):
 
-| Dimension | Weight |
+| Dimension | Base weight |
 |---|---:|
-| Required skills / requirements | 30 |
-| Skill-family overlap | 20 |
+| Required skills / requirements | **37.5** |
+| Skill-family overlap | **25** |
 | Role alignment | 15 |
 | Experience similarity | 20 |
 | Preferred skills | 8 |
+| Education | **6** |
+| Salary fit | **8** |
 | Location | 4 |
 | Work arrangement | 3 |
-| **Total** | **100** |
+| **Total base weight** | **126.5** |
+
+Required skills and skill-family overlap were increased by 25% relative to the previous 30 and 20 weights. Education and salary are new scoring dimensions. The score is normalized over the dimensions for which the posting and candidate profile provide usable evidence.
 
 ### Scoring approach
 
-- **Required and preferred requirements:** checked against text evidence in the candidate profile.
+- **Required and preferred requirements:** checked against text evidence in the candidate profile. The optional semantic evaluator can additionally classify supported requirements as direct, transferable, partial, or not evidenced, but only when it cites supplied evidence IDs.
 - **Skill-family overlap:** related terms and product aliases are grouped into capability families to avoid counting synonyms as separate capabilities.
-- **Role alignment:** combines TF-IDF similarity with fuzzy comparison between the job title and configured target roles.
-- **Experience similarity:** combines TF-IDF similarity with documented capability-family coverage; the family contribution is capped.
+- **Role alignment:** combines TF-IDF similarity with fuzzy comparison between the job title and configured target roles; the semantic evaluator can contribute a bounded role-fit signal.
+- **Experience similarity:** combines TF-IDF similarity, documented capability-family coverage, and (when available) the LLM's evidence-based experience-fit assessment.
+- **Education:** compares explicitly extracted education requirements with education recorded in the candidate profile / experience knowledge base. Missing education information is not treated as proof of a missing qualification.
+- **Salary:** compares disclosed compensation with configurable targets. Salary of at least `$125,000/year` or `$70/hour` is flagged for priority ordering. Stated currency is not converted, so configure thresholds in the same currency used by the postings.
 - **Location:** uses configured location preferences and aliases. A missing location is treated neutrally; remote location text receives a positive score.
 - **Work arrangement:** Remote = 1.00, Hybrid = 0.85, Onsite = 0.65, Unknown/default = 0.65.
 
 The implementation normalizes the result across dimensions for which the job provides usable evidence. The required-skills dimension is omitted if no requirements are supplied; preferred skills are omitted if none are supplied; experience similarity is omitted when job description plus summary text is shorter than 100 characters.
+
+### Evidence-based semantic experience evaluation
+
+When `SEMANTIC_MATCHING_ENABLED=true` (default), the bot makes one additional LLM request per extracted job. The evaluator receives a compact job description and a bounded set of candidate evidence records from `experience_knowledge_base.json` and `profile.json`.
+
+It returns:
+- Direct, transferable, partial, or not-evidenced assessments for required and preferred criteria.
+- Evidence IDs that point back to supplied candidate project/experience records.
+- Role-fit and experience-fit estimates, plus relevant project evidence, strengths and gaps.
+
+The code validates returned evidence IDs and requirement names. A positive requirement assessment without a valid evidence ID is downgraded to `not_evidenced`. Direct and transferable matches contribute to requirement scoring (transferable evidence receives partial credit); partial matches are shown separately. The semantic experience estimate is blended with the existing deterministic experience score. If Ollama/Open WebUI fails or returns invalid JSON, the bot logs a warning and falls back to deterministic scoring instead of stopping the Gmail workflow.
+
+The included `experience_knowledge_base.json` is a structured project-history supplement curated from the CV supplied for this project. It does not overwrite `profile.json`. `EXPERIENCE_KB_PATH` can point to another file. Review and update the knowledge base as responsibilities, projects, dates, and outcomes change.
 
 ### Confidence indicator
 
@@ -211,7 +230,7 @@ Set `OLLAMA_BASE_ON` in the environment:
 - `true`: direct request to Ollama at `OLLAMA_BASE_URL` (default `http://localhost:11434`).
 - `false`: Open WebUI mode at `OPEN_WEBUI_URL` (default `http://localhost:3000`) using `OPEN_WEBUI_API_KEY`.
 
-The configured chat model defaults to `qwen3.5:9b`. The source also defines `OLLAMA_EMBED_MODEL`, but the current matching path does not call an embedding endpoint. Similarity scoring uses scikit-learn TF-IDF and cosine similarity, together with RapidFuzz comparisons.
+The configured chat model defaults to `qwen3.5:9b`; set `OLLAMA_CHAT_MODEL=qwen4:35b-a3b-q4_K_M` to use your current Qwen4 model. Direct Ollama requests set `num_ctx` using `OLLAMA_NUM_CTX` (default `8192`). `OLLAMA_EMBED_MODEL` remains declared but the current matching path does not call an embedding endpoint. Deterministic similarity uses scikit-learn TF-IDF/cosine similarity and RapidFuzz; the semantic pass uses the configured chat model.
 
 ## Configuration
 
@@ -221,7 +240,13 @@ The configured chat model defaults to `qwen3.5:9b`. The source also defines `OLL
 | `OLLAMA_BASE_URL` | `http://localhost:11434` |
 | `OPEN_WEBUI_URL` | `http://localhost:3000` |
 | `OPEN_WEBUI_API_KEY` | Required in Open WebUI mode |
-| `OLLAMA_CHAT_MODEL` | `qwen3.5:9b` |
+| `OLLAMA_CHAT_MODEL` | `qwen3.5:9b` (set to your installed Qwen4 tag) |
+| `OLLAMA_NUM_CTX` | `8192` |
+| `SEMANTIC_MATCHING_ENABLED` | `true` enables one evidence-based LLM evaluation per job |
+| `SEMANTIC_EXPERIENCE_BLEND` | `0.45` (bounded blend of semantic experience estimate) |
+| `SEMANTIC_MAX_EVIDENCE_ITEMS` | `14` |
+| `SEMANTIC_MAX_JOB_CHARS` | `4500` |
+| `EXPERIENCE_KB_PATH` | `experience_knowledge_base.json` beside `profile.json` |
 | `OLLAMA_EMBED_MODEL` | `nomic-embed-text` (declared; not used by current scoring path) |
 | `OLLAMA_TIMEOUT_SECONDS` | `999` |
 | `GMAIL_LABEL` | `JOB_MATCHER_CHECKED` |
@@ -318,14 +343,15 @@ build/
 6. Add safer reset confirmation, database backup, and retention policies.
 7. Create a labeled evaluation dataset for extraction and ranking quality.
 8. Capture user relevance feedback to tune scoring weights transparently.
-9. Pin dependencies and document reproducible setup and deployment.
+9. Add regression tests for semantic evidence validation and score normalization.
+10. Pin dependencies and document reproducible setup and deployment.
 
 ## Portfolio highlights
 
 This project demonstrates:
 
 - **Enterprise integration:** Gmail API, OAuth 2.0, HTTP APIs, and external content retrieval.
-- **Applied AI engineering:** LLM-based classification and structured extraction, JSON validation, retry handling, and local model orchestration.
+- **Applied AI engineering:** LLM-based classification and structured extraction, evidence-grounded semantic job matching, JSON validation, retry handling, and local model orchestration.
 - **Information retrieval:** TF-IDF, cosine similarity, fuzzy matching, capability taxonomies, and weighted ranking.
 - **Data engineering:** MIME parsing, normalization, SQLite persistence, deterministic fingerprints, and de-duplication.
 - **Workflow automation:** Gmail labels, message state transitions, dry-run, retries, and scheduled execution.
@@ -333,7 +359,7 @@ This project demonstrates:
 
 ### LinkedIn portfolio description
 
-> Designed and developed a local AI-powered Gmail job-matching automation using Python, Gmail API, SQLite, Ollama, and Open WebUI. The solution filters incoming job-alert emails, extracts structured job data with an LLM, enriches postings from safe public URLs, and ranks opportunities against a configurable candidate profile using explainable weighted scoring, TF-IDF similarity, fuzzy matching, and capability-family analysis. It includes sender allowlisting, duplicate detection, Gmail label/state management, dry-run support, and automated HTML reporting. The project showcases API integration, applied AI, data processing, workflow automation, and privacy-conscious local model orchestration.
+> Designed and developed a local AI-powered Gmail job-matching automation using Python, Gmail API, SQLite, Ollama, and Open WebUI. The solution filters incoming job-alert emails, extracts structured job data with an LLM, enriches postings from safe public URLs, and ranks opportunities against a configurable candidate profile using explainable weighted scoring, TF-IDF similarity, fuzzy matching, capability-family analysis, and evidence-grounded LLM evaluation of project experience. It includes sender allowlisting, duplicate detection, Gmail label/state management, dry-run support, and automated HTML reporting. The project showcases API integration, applied AI, data processing, workflow automation, and privacy-conscious local model orchestration.
 
 ## Suggested repository layout
 
@@ -344,6 +370,7 @@ gmail-job-matcher/
 ├── requirements.txt
 ├── .env.example
 ├── profile.example.json
+├── experience_knowledge_base.json
 ├── docs/
 │   └── Gmail_Job_Matching_Bot_Solution_Design.docx
 ├── tests/
@@ -354,3 +381,113 @@ gmail-job-matcher/
 ## Disclaimer
 
 This is a personal portfolio project and an assistive job-discovery tool. Extracted information may be incomplete or incorrect. The score is a heuristic estimate of profile-to-posting alignment, not an ATS result or hiring prediction. The user remains responsible for reviewing the original posting and deciding whether to apply.
+
+## Performance optimizations (December 2026)
+
+The optimized build adds the following behavior without changing match-score weights,
+semantic blend, salary thresholds, education scoring, or the configured LLM model:
+
+- **Early duplicate filtering:** jobs already present in `reported_jobs` are skipped
+  before semantic inference.
+- **Persistent semantic cache:** validated semantic assessments are stored in the
+  existing SQLite database (`semantic_cache`). Cache keys include the normalized job
+  content, the complete candidate evidence set, model name, and cache version. This
+  avoids repeat LLM calls for unchanged job descriptions and candidate evidence.
+- **Relevant evidence retrieval:** all project and career-history records are retained
+  as candidates; the most relevant records for each job are selected for the prompt,
+  instead of always taking the first records in profile order.
+- **Concurrent page retrieval:** up to four public job pages are fetched concurrently
+  by default. Prompt ordering remains deterministic. Ollama requests are not run in
+  parallel, avoiding additional VRAM/RAM contention on machines running larger models.
+- **Performance logging:** logs include page-fetch duration, semantic LLM time,
+  duplicate skips, cache hits, and total message-processing time.
+
+New optional `.env` settings (also shown in `connection_modes.env.example`):
+
+```dotenv
+SEMANTIC_CACHE_ENABLED=true
+SEMANTIC_CACHE_VERSION=2
+JOB_PAGE_FETCH_WORKERS=4
+```
+
+The SQLite cache is created automatically on startup. No database reset or Gmail
+re-authentication is required. To force semantic reassessment after changing evaluation
+logic, increment `SEMANTIC_CACHE_VERSION` (for example, from `2` to `3`). Set
+`SEMANTIC_CACHE_ENABLED=false` to disable cache reads/writes. Existing deterministic
+scoring and semantic-failure fallback remain unchanged.
+
+## Resume-driven onboarding (zero-code candidate setup)
+
+The matcher can build its candidate data from a PDF resume. Add `resume.pdf` to the project root, configure the Strata local API connection in `.env`, and edit `target_roles.json` to control the roles you want to discover. You do not need to edit Python source code.
+
+### First-time setup
+
+1. Install the existing project dependencies and the PDF parser:
+
+   ```powershell
+   pip install pypdf
+   ```
+
+2. Copy `.env.resume.example` settings into your `.env` and set `STRATA_API_KEY` to the local API key configured in Strata Desktop. Do not commit `.env` or the key.
+3. Copy `target_roles.example.json` to `target_roles.json` and customize titles, keywords, exclusions, locations, and work arrangements.
+4. Put your own `resume.pdf` in the project root.
+5. Generate the candidate files:
+
+   ```powershell
+   python resume_setup.py --sync
+   ```
+
+6. Start the normal matcher:
+
+   ```powershell
+   python main.py --once
+   ```
+
+When `RESUME_AUTO_SYNC=true` (default), the matcher checks the resume hash before loading the profile. Strata extraction runs only when the PDF has changed or one of the generated artifacts is missing. It does not call Strata on every job-scan cycle when the resume is unchanged.
+
+### Generated and user-managed files
+
+| File | Owner | Purpose |
+|---|---|---|
+| `resume.pdf` | User | Source resume; never modified |
+| `profile.json` | Generated | Candidate metadata, summary, skills, education, certifications, work history, and projects |
+| `experience_knowledge_base.json` | Generated | Structured work history, projects, education, and certifications used as matching evidence |
+| `skill_aliases.json` | Generated | Resume-grounded capability families, synonyms, abbreviations, and ecosystem aliases |
+| `target_roles.json` | **User-managed** | Target roles, positive keywords, excluded titles/keywords, location and work-arrangement preferences |
+| `.resume_hash` | Generated | SHA-256 of the source PDF; prevents unnecessary regeneration |
+
+Resume synchronization never writes to `target_roles.json`. Edit that file independently at any time. `keywords` contribute to role-alignment text; `excluded_titles` and `excluded_keywords` reject matching postings before semantic inference. Existing `profile.json` target roles remain a backwards-compatible fallback only when no separate target-role configuration is loaded.
+
+### Updating the resume
+
+Replace `resume.pdf`, then run `python resume_setup.py --sync` or let the next matcher run detect the changed SHA-256. To force regeneration without changing the PDF:
+
+```powershell
+python resume_setup.py --force
+```
+
+The hash marker is written only after all generated JSON files have been validated and saved. A failed extraction does not update the marker, so the next run can retry. The output JSON files are written atomically. Review generated candidate data before using it; an LLM can omit or misinterpret resume content.
+
+### Strata connection
+
+Resume parsing uses Strata Desktop's OpenAI-compatible Chat Completions endpoint. Defaults are `http://127.0.0.1:47831/v1` and model `qwen4-35b-a3b-gsq-rco-iq3_xxs`; override them with `STRATA_BASE_URL` and `STRATA_MODEL` if your Strata configuration differs. `STRATA_API_KEY` is read from the environment and must not be hard-coded. This resume-generation integration is separate from the job-matching inference provider already configured through `OLLAMA_BASE_ON` / Open WebUI settings.
+
+For a remote setup, use the Strata network endpoint only if it is reachable from the machine running the matcher, and protect it with appropriate network controls. Do not expose the local inference API directly to the public internet.
+
+### PDF limitations and privacy
+
+- `pypdf` extracts selectable PDF text. Scanned/image-only resumes require OCR before setup.
+- Resume contents are sent to the configured local Strata API for extraction. Keep the API local/private and use a private repository.
+- The parser asks the model to leave unsupported facts empty; still review `profile.json`, `experience_knowledge_base.json`, and `skill_aliases.json` for accuracy.
+- Citizenship and security-clearance fields are extracted only when explicitly stated. Missing values remain blank; the model must not infer them.
+- Never commit a real resume, generated personal profile, `.resume_hash`, `.env`, Strata keys, Gmail OAuth files, or the SQLite database.
+
+### Resume setup command reference
+
+| Command | Behavior |
+|---|---|
+| `python resume_setup.py --sync` | Generate only if resume changed or generated artifacts are missing |
+| `python resume_setup.py --force` | Force regeneration from the current PDF |
+| `python main.py --once` | Automatically checks/synchronizes resume data, then performs one mailbox scan |
+| `python main.py --dry-run --once` | Synchronizes if needed and performs a scan without sending reports |
+

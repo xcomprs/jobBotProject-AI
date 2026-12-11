@@ -1,0 +1,4 @@
+# Additional dependency for resume-driven PDF extraction.
+# Install alongside the project's existing requirements.txt:
+#   pip install -r requirements-resume.txt
+pypdf>=5.0,<7.0
